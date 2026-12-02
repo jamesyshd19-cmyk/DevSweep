@@ -27,13 +27,17 @@ def test_cli_version() -> None:
 
 
 def test_cli_scan_directory(tmp_path: Path) -> None:
-    """Verify `devsweep scan <path>` prints the count of discovered folders."""
-    (tmp_path / "alpha").mkdir()
-    (tmp_path / "beta").mkdir()
+    """Verify `devsweep scan <path>` prints cleanable folder count and folder types."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "app" / "node_modules").mkdir(parents=True)
+    (tmp_path / "api" / ".venv").mkdir(parents=True)
 
     result = runner.invoke(app, ["scan", str(tmp_path)])
     assert result.exit_code == 0
     assert "2" in result.stdout
+    assert "[node_modules]" in result.stdout
+    assert "[venv]" in result.stdout
+    assert "src" not in result.stdout
 
 
 def test_cli_scan_empty_directory(tmp_path: Path) -> None:
