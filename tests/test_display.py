@@ -4,14 +4,20 @@ from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 import re
+import sys
 
+import pytest
 from rich.console import Console
 
 from devsweep.display import (
     FOLDER_TYPE_STYLES,
+    confirm_deletion,
     get_console,
     get_folder_style,
+    parse_index_tokens,
     scanning_spinner,
+    select_folders_interactive,
+    show_dry_run_banner,
     show_error,
     show_scan_results,
 )
@@ -146,3 +152,60 @@ def test_scanning_spinner_and_show_error() -> None:
     assert "Error:" in output
     assert "Something went [wrong]" in output
     assert get_console(no_color=True).no_color is True
+
+
+def test_show_dry_run_banner() -> None:
+    """Verify dry-run banner prints the required safety message."""
+    buffer = StringIO()
+    console = Console(file=buffer, no_color=True, width=100, highlight=False)
+    show_dry_run_banner(console)
+    assert "DRY RUN - No files will be deleted" in buffer.getvalue()
+
+
+def test_parse_index_tokens() -> None:
+    """Verify index parser handles single items, ranges, and invalid inputs."""
+    assert parse_index_tokens("1, 3-5 2", 5) == {1, 2, 3, 4, 5}
+
+    with pytest.raises(ValueError, match="out of bounds"):
+        parse_index_tokens("0", 3)
+    with pytest.raises(ValueError, match="out of bounds"):
+        parse_index_tokens("2-1", 3)
+    with pytest.raises(ValueError, match="Unknown selection"):
+        parse_index_tokens("abc", 3)
+
+
+def test_select_folders_interactive_all_none_toggle_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify interactive selection supports all, none, toggling, error recovery, and quit."""
+    now = datetime.now(tz=timezone.utc)
+    small = ScanResult(tmp_path / "a" / ".venv", 100, FolderType.VENV, now)
+    large = ScanResult(tmp_path / "b" / "node_modules", 500, FolderType.NODE_MODULES, now)
+
+    buf = StringIO()
+    console = Console(file=buf, no_color=True, width=100, highlight=False)
+    monkeypatch.setattr(sys, "stdin", StringIO("all\nnone\n99\n1\ndone\n"))
+    selected = select_folders_interactive([small, large], console=console, base_path=tmp_path)
+
+    assert selected == [large]
+    assert "out of bounds" in buf.getvalue()
+
+    monkeypatch.setattr(sys, "stdin", StringIO("q\n"))
+    cancelled = select_folders_interactive([small, large], console=console, base_path=tmp_path)
+    assert cancelled == []
+
+
+def test_confirm_deletion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify deletion confirmation returns True on 'y' and False on 'n' or EOF."""
+    now = datetime.now(tz=timezone.utc)
+    item = ScanResult(tmp_path / "node_modules", 1024, FolderType.NODE_MODULES, now)
+    console = Console(file=StringIO(), no_color=True, width=100, highlight=False)
+
+    monkeypatch.setattr(sys, "stdin", StringIO("y\n"))
+    assert confirm_deletion([item], console=console) is True
+
+    monkeypatch.setattr(sys, "stdin", StringIO("n\n"))
+    assert confirm_deletion([item], console=console) is False
+
+    monkeypatch.setattr(sys, "stdin", StringIO(""))
+    assert confirm_deletion([item], console=console) is False
