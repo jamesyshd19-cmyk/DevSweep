@@ -8,6 +8,7 @@ from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
@@ -58,6 +59,11 @@ def _format_display_path(item_path: Path, base_path: Path | None) -> str:
         return str(item_path)
 
 
+def sort_scan_results(results: Sequence[ScanResult]) -> list[ScanResult]:
+    """Return scan results sorted by descending byte size, then path."""
+    return sorted(results, key=lambda item: (-item.size_bytes, str(item.path)))
+
+
 @contextmanager
 def scanning_spinner(
     console: Console,
@@ -97,7 +103,7 @@ def build_scan_table(
     table.add_column("Type", no_wrap=True)
     table.add_column("Size", justify="right", style="bold green", no_wrap=True)
 
-    sorted_items = sorted(results, key=lambda item: (-item.size_bytes, str(item.path)))
+    sorted_items = sort_scan_results(results)
     for idx, item in enumerate(sorted_items, start=1):
         type_label = _format_folder_type(item.folder_type)
         type_style = get_folder_style(item.folder_type)
@@ -117,6 +123,7 @@ def build_scan_table(
 def build_summary_panel(
     results: Sequence[ScanResult],
     base_path: Path | None = None,
+    title: str = "Scan Summary",
 ) -> Panel:
     """Build a summary Rich Panel showing total reclaimable disk space."""
     total_size = sum(item.size_bytes for item in results)
@@ -133,10 +140,24 @@ def build_summary_panel(
 
     return Panel(
         summary_text,
-        title="Scan Summary",
+        title=title,
         border_style="cyan",
         box=box.ROUNDED,
         expand=False,
+    )
+
+
+def show_dry_run_banner(console: Console | None = None) -> None:
+    """Display a prominent warning banner for dry-run mode."""
+    active_console = console or get_console()
+    banner_text = Text("DRY RUN - No files will be deleted", style="bold yellow")
+    active_console.print(
+        Panel(
+            banner_text,
+            border_style="yellow",
+            box=box.ROUNDED,
+            expand=False,
+        )
     )
 
 
@@ -173,6 +194,158 @@ def show_scan_results(
     panel = build_summary_panel(results, base_path=base_path)
     active_console.print(table)
     active_console.print(panel)
+
+
+def build_selection_table(
+    items: Sequence[ScanResult],
+    selected_indices: set[int],
+    base_path: Path | None = None,
+) -> Table:
+    """Build an interactive checkbox table using 1-based item indices."""
+    table = Table(
+        title="Select Folders to Clean",
+        box=box.ROUNDED,
+        header_style="bold white",
+        border_style="bright_black",
+        expand=False,
+    )
+    table.add_column("#", justify="right", style="dim", no_wrap=True)
+    table.add_column("Selected", justify="center", no_wrap=True)
+    table.add_column("Path", style="white", overflow="fold")
+    table.add_column("Type", no_wrap=True)
+    table.add_column("Size", justify="right", style="bold green", no_wrap=True)
+
+    for idx, item in enumerate(items, start=1):
+        is_selected = idx in selected_indices
+        marker = Text("[x]", style="bold green") if is_selected else Text("[ ]", style="dim")
+        type_label = _format_folder_type(item.folder_type)
+        type_style = get_folder_style(item.folder_type)
+        display_path = _format_display_path(item.path, base_path)
+
+        table.add_row(
+            str(idx),
+            marker,
+            Text(display_path),
+            Text(type_label, style=type_style),
+            Text(format_size(item.size_bytes), style="bold green"),
+        )
+
+    return table
+
+
+def parse_index_tokens(raw_input: str, total_items: int) -> set[int]:
+    """Parse 1-based numbers and ranges (e.g. '1, 3-5') into a set of indices."""
+    if total_items < 1:
+        raise ValueError("No items available to select.")
+
+    tokens = [tok for tok in raw_input.replace(",", " ").split() if tok]
+    if not tokens:
+        return set()
+
+    indices: set[int] = set()
+    for token in tokens:
+        if "-" in token:
+            parts = token.split("-", maxsplit=1)
+            if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                raise ValueError(f"Invalid range '{token}'.")
+            start, end = int(parts[0]), int(parts[1])
+            if start < 1 or end > total_items or start > end:
+                raise ValueError(f"Range '{token}' is out of bounds (1-{total_items}).")
+            indices.update(range(start, end + 1))
+        elif token.isdigit():
+            idx = int(token)
+            if idx < 1 or idx > total_items:
+                raise ValueError(f"Index '{idx}' is out of bounds (1-{total_items}).")
+            indices.add(idx)
+        else:
+            raise ValueError(f"Unknown selection '{token}'.")
+    return indices
+
+
+def select_folders_interactive(
+    results: Sequence[ScanResult],
+    console: Console | None = None,
+    base_path: Path | None = None,
+) -> list[ScanResult]:
+    """Prompt the user to interactively select folders with Select All / Select None."""
+    active_console = console or get_console()
+    ordered_items = sort_scan_results(results)
+    if not ordered_items:
+        return []
+
+    total = len(ordered_items)
+    selected_indices: set[int] = set()
+
+    while True:
+        active_console.print(
+            build_selection_table(ordered_items, selected_indices, base_path=base_path)
+        )
+        selected_bytes = sum(ordered_items[idx - 1].size_bytes for idx in selected_indices)
+        active_console.print(
+            Text.assemble(
+                ("Selected: ", "bold"),
+                (f"{len(selected_indices)}/{total}", "bold cyan"),
+                ("   |   ", "dim"),
+                ("Size: ", "bold"),
+                (format_size(selected_bytes), "bold green"),
+            )
+        )
+        active_console.print(
+            Text(
+                "Commands: numbers/ranges (e.g. 1,3-5) to toggle | "
+                "'all' (Select All) | 'none' (Select None) | 'done' (or Enter) | 'q' (Cancel)",
+                style="dim",
+            )
+        )
+
+        try:
+            choice = Prompt.ask("Selection", console=active_console, default="done").strip()
+        except (EOFError, KeyboardInterrupt):
+            return []
+
+        lowered = choice.lower()
+        if lowered in {"", "done", "d", "ok"}:
+            break
+        if lowered in {"q", "quit", "cancel"}:
+            return []
+        if lowered in {"all", "a"}:
+            selected_indices = set(range(1, total + 1))
+            continue
+        if lowered in {"none", "n"}:
+            selected_indices.clear()
+            continue
+
+        try:
+            toggled = parse_index_tokens(choice, total)
+        except ValueError as exc:
+            show_error(str(exc), console=active_console)
+            continue
+
+        selected_indices.symmetric_difference_update(toggled)
+
+    return [ordered_items[idx - 1] for idx in sorted(selected_indices)]
+
+
+def confirm_deletion(
+    selected: Sequence[ScanResult],
+    console: Console | None = None,
+) -> bool:
+    """Prompt user for explicit confirmation before deleting selected folders."""
+    active_console = console or get_console()
+    total_size = sum(item.size_bytes for item in selected)
+    prompt_text = Text.assemble(
+        ("Are you sure you want to delete ", "bold yellow"),
+        (f"{len(selected)}", "bold red"),
+        (" folder(s) (", "bold yellow"),
+        (format_size(total_size), "bold red"),
+        (")?", "bold yellow"),
+    )
+    active_console.print(prompt_text)
+
+    try:
+        return Confirm.ask("Confirm deletion", console=active_console, default=False)
+    except (EOFError, KeyboardInterrupt):
+        return False
 
 
 def show_error(message: str, console: Console | None = None) -> None:
