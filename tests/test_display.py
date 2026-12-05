@@ -1,10 +1,10 @@
 """Unit tests for DevSweep Rich display components."""
 
+import re
+import sys
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
-import re
-import sys
 
 import pytest
 from rich.console import Console

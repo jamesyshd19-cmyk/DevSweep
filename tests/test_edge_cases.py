@@ -1,8 +1,8 @@
 """Edge-case tests covering Unicode paths, empty folders, flags, and packaging metadata."""
 
+import re
 from io import StringIO
 from pathlib import Path
-import tomllib
 
 from rich.console import Console
 from typer.testing import CliRunner
@@ -17,8 +17,10 @@ runner = CliRunner()
 
 def test_version_flag_and_package_metadata_consistency() -> None:
     """Verify `--version`, `-V`, and pyproject.toml version stay in sync."""
-    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == __version__
+    pyproject_text = Path("pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+    assert match is not None
+    assert match.group(1) == __version__
     assert __version__ == "0.1.0"
 
     long_flag = runner.invoke(app, ["--version"])

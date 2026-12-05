@@ -1,8 +1,8 @@
 """Command-line interface for DevSweep."""
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Annotated
 
 import typer

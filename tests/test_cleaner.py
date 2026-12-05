@@ -1,7 +1,7 @@
 """Unit tests for safe folder deletion and protected path enforcement."""
 
-from pathlib import Path
 import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest

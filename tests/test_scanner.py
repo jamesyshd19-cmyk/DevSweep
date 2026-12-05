@@ -1,7 +1,7 @@
 """Unit tests for DevSweep models, size formatting, and directory scanner."""
 
-from datetime import datetime, timezone
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 

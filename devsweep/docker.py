@@ -1,10 +1,10 @@
 """Safe Docker resource discovery and cleanup helpers."""
 
-from collections.abc import Callable, Sequence
 import json
 import re
 import shutil
 import subprocess
+from collections.abc import Callable, Sequence
 
 from devsweep.models import DockerCleanResult, DockerResource, DockerResourceType
 
@@ -35,7 +35,7 @@ def parse_docker_size(raw: str) -> int:
     value = float(match.group(1))
     unit = match.group(2).lower()
     multiplier = _SIZE_MULTIPLIERS.get(unit, 1)
-    return int(round(value * multiplier))
+    return round(value * multiplier)
 
 
 def is_docker_installed() -> bool:

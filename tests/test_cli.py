@@ -1,7 +1,7 @@
 """Smoke and command tests for the DevSweep CLI."""
 
-from pathlib import Path
 import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest

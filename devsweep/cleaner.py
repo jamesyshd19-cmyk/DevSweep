@@ -1,11 +1,11 @@
 """Safe folder deletion and protected path validation logic."""
 
-from collections.abc import Callable, Mapping, Sequence
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
 import posixpath
 import shutil
 import sys
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from devsweep.models import DeleteResult
 from devsweep.scanner import calculate_dir_size, is_cleanable_folder
@@ -62,14 +62,14 @@ def _normalize_path(path: Path) -> Path:
     return Path(os.path.normcase(str(resolved)))
 
 
-def _is_same_or_ancestor(candidate: Path, protected: Path) -> bool:
+def _is_same_or_ancestor(candidate: PurePath, protected: PurePath) -> bool:
     """Return True if candidate is identical to or a parent directory of protected."""
     if candidate == protected:
         return True
     return protected.is_relative_to(candidate)
 
 
-def _is_within_tree(candidate: Path, protected_root: Path) -> bool:
+def _is_within_tree(candidate: PurePath, protected_root: PurePath) -> bool:
     """Return True if candidate is identical to, an ancestor of, or inside protected_root."""
     return _is_same_or_ancestor(candidate, protected_root) or candidate.is_relative_to(
         protected_root
@@ -84,12 +84,18 @@ def get_protected_paths() -> tuple[list[Path], list[Path]]:
 
     if os.name == "nt" or sys.platform == "win32":
         system_drive = os.environ.get("SystemDrive", "C:")
-        system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or f"{system_drive}\\Windows"
+        system_root = (
+            os.environ.get("SystemRoot")
+            or os.environ.get("WINDIR")
+            or f"{system_drive}\\Windows"
+        )
         prog_files = os.environ.get("ProgramFiles", f"{system_drive}\\Program Files")
         prog_files_x86 = os.environ.get("ProgramFiles(x86)", f"{system_drive}\\Program Files (x86)")
         prog_data = os.environ.get("ProgramData", f"{system_drive}\\ProgramData")
 
-        ancestor_raw.extend([Path(f"{system_drive}\\"), Path(f"{system_drive}\\Users"), Path(prog_data)])
+        ancestor_raw.extend(
+            [Path(f"{system_drive}\\"), Path(f"{system_drive}\\Users"), Path(prog_data)]
+        )
         system_raw.extend([Path(system_root), Path(prog_files), Path(prog_files_x86)])
     else:
         ancestor_raw.extend(Path(p) for p in _POSIX_ANCESTOR_PROTECTED)

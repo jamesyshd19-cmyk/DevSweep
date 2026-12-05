@@ -1,10 +1,10 @@
 """Gitignore-compatible ignore file loader and 3-tier precedence matcher."""
 
+import os
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-import os
 from pathlib import Path
-import re
 
 DEFAULT_IGNORE_FILENAME = ".devsweepignore"
 
@@ -88,7 +88,7 @@ def compile_ignore_rule(raw_line: str, *, allow_negation: bool = True) -> Ignore
     negated = False
     if line.startswith("#"):
         return None
-    if line.startswith(r"\#") or line.startswith(r"\!"):
+    if line.startswith((r"\#", r"\!")):
         line = line[1:]
     elif allow_negation and line.startswith("!"):
         negated = True

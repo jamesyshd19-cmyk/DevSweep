@@ -60,7 +60,10 @@ def test_check_docker_available_missing_and_daemon_down(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *args, **kwargs: _completed(stderr="Cannot connect to the Docker daemon", returncode=1),
+        lambda *args, **kwargs: _completed(
+            stderr="Cannot connect to the Docker daemon",
+            returncode=1,
+        ),
     )
     ok2, reason2 = check_docker_available()
     assert ok2 is False
@@ -80,7 +83,7 @@ def test_check_docker_available_missing_and_daemon_down(
 def test_scan_docker_resources_parses_all_categories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify scanning lists dangling images, stopped containers, unused volumes, and build cache."""
+    """Verify scan lists dangling images, stopped containers, volumes, and build cache."""
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if cmd[1] == "images":

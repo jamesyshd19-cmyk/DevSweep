@@ -251,7 +251,8 @@ def show_dry_run_banner(console: Console | None = None) -> None:
     """Display a prominent warning banner for dry-run mode."""
     active_console = console or get_console()
     prefix = get_icon("dry_run", active_console)
-    label = f"{prefix} DRY RUN - No files will be deleted" if _supports_unicode_icons(active_console) else "DRY RUN - No files will be deleted"
+    base_label = "DRY RUN - No files will be deleted"
+    label = f"{prefix} {base_label}" if _supports_unicode_icons(active_console) else base_label
     banner_text = Text(label, style="bold yellow")
     active_console.print(
         Panel(
@@ -305,7 +306,8 @@ def show_scan_results(
         empty_text = Text()
         _format_targets_summary(empty_text, base_path=base_path, base_paths=base_paths)
         empty_text.append(
-            f"{sparkle} Workspace is clean! No cleanable folders found (0 folders, 0 B reclaimable).",
+            f"{sparkle} Workspace is clean! "
+            "No cleanable folders found (0 folders, 0 B reclaimable).",
             style="green",
         )
         active_console.print(
@@ -641,7 +643,8 @@ def show_docker_results(
         active_console.print(
             Panel(
                 Text(
-                    "Docker looks clean! No unused Docker resources found (0 items, 0 B reclaimable).",
+                    "Docker looks clean! No unused Docker resources found "
+                    "(0 items, 0 B reclaimable).",
                     style="green",
                 ),
                 title="Docker Scan Summary",

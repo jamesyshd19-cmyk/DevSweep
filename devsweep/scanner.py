@@ -1,8 +1,8 @@
 """Directory scanning and cleanable folder classification logic."""
 
+import os
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 
 from devsweep.ignore import (
