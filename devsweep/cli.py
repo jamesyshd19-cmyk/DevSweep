@@ -8,19 +8,21 @@ from rich.console import Console
 from rich.text import Text
 
 from devsweep import __version__
+from devsweep.cleaner import delete_folders
 from devsweep.display import (
     build_summary_panel,
     confirm_deletion,
+    deletion_progress,
     get_console,
     scanning_spinner,
     select_folders_interactive,
+    show_delete_summary,
     show_dry_run_banner,
     show_error,
     show_scan_results,
     sort_scan_results,
 )
 from devsweep.scanner import scan_directory
-from devsweep.utils import format_size
 
 app = typer.Typer(
     name="devsweep",
@@ -201,22 +203,21 @@ def clean(
         active_console.print(Text("Cleanup cancelled.", style="yellow"))
         return
 
-    total_size = sum(item.size_bytes for item in selected)
-    active_console.print(
-        Text.assemble(
-            ("Confirmed ", "bold green"),
-            (f"{len(selected)}", "bold cyan"),
-            (" folder(s) (", "bold green"),
-            (format_size(total_size), "bold green"),
-            (") for cleanup.", "bold green"),
+    target_paths = [item.path for item in selected]
+    size_map = {item.path: item.size_bytes for item in selected}
+
+    with deletion_progress(len(target_paths), active_console) as on_progress:
+        delete_result = delete_folders(
+            target_paths,
+            allowed_roots=[target],
+            sizes=size_map,
+            require_cleanable=True,
+            on_progress=on_progress,
         )
-    )
-    active_console.print(
-        Text(
-            "Safe deletion engine will be connected in Day 6; no files were deleted.",
-            style="dim",
-        )
-    )
+
+    show_delete_summary(delete_result, console=active_console, base_path=target)
+    if delete_result.has_errors:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
