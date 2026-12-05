@@ -1,18 +1,19 @@
 """Rich terminal UI formatting, tables, progress indicators, and prompts."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
-from devsweep.models import FolderType, ScanResult
+from devsweep.models import DeleteResult, FolderType, ScanResult
 from devsweep.utils import format_size
 
 FOLDER_TYPE_STYLES: dict[FolderType, str] = {
@@ -346,6 +347,89 @@ def confirm_deletion(
         return Confirm.ask("Confirm deletion", console=active_console, default=False)
     except (EOFError, KeyboardInterrupt):
         return False
+
+
+@contextmanager
+def deletion_progress(
+    total: int,
+    console: Console,
+) -> Iterator[Callable[[Path, int, int], None]]:
+    """Display a Rich progress bar during folder deletion and yield a callback."""
+    encoding = (console.encoding or "").lower()
+    spinner_name = "dots" if encoding.startswith("utf") and not console.no_color else "line"
+
+    with Progress(
+        SpinnerColumn(spinner_name=spinner_name, style="yellow"),
+        TextColumn("[bold yellow]{task.description}[/bold yellow]"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        transient=True,
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Deleting folders...", total=max(total, 1))
+
+        def _on_progress(current_path: Path, index: int, total_items: int) -> None:
+            safe_name = escape(current_path.name or str(current_path))
+            progress.update(
+                task_id,
+                completed=index - 1,
+                description=f"Deleting {safe_name} ({index}/{total_items})...",
+            )
+
+        yield _on_progress
+        progress.update(task_id, completed=max(total, 1))
+
+
+def show_delete_summary(
+    result: DeleteResult,
+    console: Console | None = None,
+    base_path: Path | None = None,
+) -> None:
+    """Display a detailed summary report after folder deletion completes."""
+    active_console = console or get_console()
+    summary_text = Text()
+    summary_text.append("Deleted: ", style="bold")
+    summary_text.append(f"{result.deleted_count} folder(s)\n", style="bold cyan")
+    summary_text.append("Freed space: ", style="bold")
+    summary_text.append(f"{format_size(result.freed_bytes)}\n", style="bold green")
+    summary_text.append("Errors: ", style="bold")
+    summary_text.append(
+        str(result.failed_count),
+        style="bold red" if result.failed_count > 0 else "bold green",
+    )
+    if result.skipped_count > 0:
+        summary_text.append("   |   ", style="dim")
+        summary_text.append("Skipped: ", style="bold")
+        summary_text.append(str(result.skipped_count), style="bold yellow")
+
+    if result.failed_count > 0:
+        border_style = "red"
+    elif result.skipped_count > 0:
+        border_style = "yellow"
+    else:
+        border_style = "green"
+
+    active_console.print(
+        Panel(
+            summary_text,
+            title="Cleanup Summary",
+            border_style=border_style,
+            box=box.ROUNDED,
+            expand=False,
+        )
+    )
+
+    for failed_path, reason in result.failed:
+        display_path = _format_display_path(failed_path, base_path)
+        err_line = Text("  [Failed] ", style="bold red")
+        err_line.append(f"{display_path}: {reason}")
+        active_console.print(err_line)
+
+    for skipped_path, reason in result.skipped:
+        display_path = _format_display_path(skipped_path, base_path)
+        skip_line = Text("  [Skipped] ", style="bold yellow")
+        skip_line.append(f"{display_path}: {reason}")
+        active_console.print(skip_line)
 
 
 def show_error(message: str, console: Console | None = None) -> None:
