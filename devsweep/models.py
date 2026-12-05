@@ -45,3 +45,33 @@ class ScanSummary:
     def count(self) -> int:
         """Return the number of discovered items."""
         return len(self.items)
+
+
+@dataclass(slots=True)
+class DeleteResult:
+    """Aggregated outcome of a folder cleanup operation."""
+
+    deleted: list[Path] = field(default_factory=list)
+    failed: list[tuple[Path, str]] = field(default_factory=list)
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+    freed_bytes: int = 0
+
+    @property
+    def deleted_count(self) -> int:
+        """Return the number of successfully deleted folders."""
+        return len(self.deleted)
+
+    @property
+    def failed_count(self) -> int:
+        """Return the number of folders that failed to delete."""
+        return len(self.failed)
+
+    @property
+    def skipped_count(self) -> int:
+        """Return the number of folders skipped due to safety checks."""
+        return len(self.skipped)
+
+    @property
+    def has_errors(self) -> bool:
+        """Return True if any deletions failed."""
+        return bool(self.failed)
