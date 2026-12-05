@@ -12,16 +12,18 @@ from rich.console import Console
 from devsweep.display import (
     FOLDER_TYPE_STYLES,
     confirm_deletion,
+    deletion_progress,
     get_console,
     get_folder_style,
     parse_index_tokens,
     scanning_spinner,
     select_folders_interactive,
+    show_delete_summary,
     show_dry_run_banner,
     show_error,
     show_scan_results,
 )
-from devsweep.models import FolderType, ScanResult
+from devsweep.models import DeleteResult, FolderType, ScanResult
 
 ANSI_COLOR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -209,3 +211,32 @@ def test_confirm_deletion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(sys, "stdin", StringIO(""))
     assert confirm_deletion([item], console=console) is False
+
+
+def test_deletion_progress_and_show_delete_summary(tmp_path: Path) -> None:
+    """Verify deletion progress callback and cleanup report render clearly."""
+    buf = StringIO()
+    console = Console(file=buf, no_color=True, width=100, highlight=False)
+    target = tmp_path / "[app]" / "node_modules"
+
+    with deletion_progress(1, console) as on_progress:
+        on_progress(target, 1, 1)
+
+    result = DeleteResult(
+        deleted=[target],
+        failed=[(tmp_path / "bad" / ".venv", "Access denied")],
+        skipped=[(tmp_path / "skip" / "dist", "Outside scope")],
+        freed_bytes=2048,
+    )
+    show_delete_summary(result, console=console, base_path=tmp_path)
+    output = buf.getvalue()
+
+    assert "Cleanup Summary" in output
+    assert "Deleted: 1 folder(s)" in output
+    assert "Freed space: 2 KB" in output
+    assert "Errors: 1" in output
+    assert "Skipped: 1" in output
+    assert "[Failed]" in output
+    assert "Access denied" in output
+    assert "[Skipped]" in output
+    assert "Outside scope" in output

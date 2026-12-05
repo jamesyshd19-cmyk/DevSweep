@@ -1,7 +1,9 @@
 """Smoke and command tests for the DevSweep CLI."""
 
 from pathlib import Path
+import shutil
 
+import pytest
 from typer.testing import CliRunner
 
 from devsweep import __version__
@@ -134,42 +136,50 @@ def test_cli_clean_dry_run_and_interactive(tmp_path: Path) -> None:
 
 
 def test_cli_clean_confirmation_and_yes_flag(tmp_path: Path) -> None:
-    """Verify `devsweep clean` requires confirmation unless `--yes` is given."""
+    """Verify `devsweep clean` deletes confirmed folders and skips prompt with `--yes`."""
     nm = tmp_path / "app" / "node_modules"
     venv = tmp_path / "api" / ".venv"
+    src = tmp_path / "app" / "src"
     nm.mkdir(parents=True)
     venv.mkdir(parents=True)
+    src.mkdir(parents=True)
     (nm / "big.bin").write_bytes(b"a" * 2048)
+    (venv / "pyvenv.cfg").write_bytes(b"v" * 512)
 
     declined = runner.invoke(app, ["clean", str(tmp_path)], input="n\n")
     assert declined.exit_code == 0
     assert "Cleanup cancelled." in declined.stdout
+    assert nm.exists()
+    assert venv.exists()
 
     confirmed = runner.invoke(app, ["clean", str(tmp_path)], input="y\n")
     assert confirmed.exit_code == 0
-    assert "Confirmed 2 folder(s)" in confirmed.stdout
+    assert "Deleted: 2 folder(s)" in confirmed.stdout
+    assert "Freed space: 2.5 KB" in confirmed.stdout
+    assert "Errors: 0" in confirmed.stdout
+    assert not nm.exists()
+    assert not venv.exists()
+    assert src.exists()
 
+    nm2 = tmp_path / "app2" / "node_modules"
+    nm2.mkdir(parents=True)
+    (nm2 / "bundle.js").write_bytes(b"b" * 1024)
     yes_result = runner.invoke(app, ["clean", str(tmp_path), "--yes"])
     assert yes_result.exit_code == 0
-    assert "Confirmed 2 folder(s)" in yes_result.stdout
+    assert "Deleted: 1 folder(s)" in yes_result.stdout
+    assert "Freed space: 1 KB" in yes_result.stdout
     assert "Confirm deletion" not in yes_result.stdout
+    assert not nm2.exists()
 
 
 def test_cli_clean_interactive_subset_and_cancel(tmp_path: Path) -> None:
-    """Verify interactive clean lets user pick specific items or cancel."""
+    """Verify interactive clean deletes only the selected items or cancels cleanly."""
     nm = tmp_path / "app" / "node_modules"
     venv = tmp_path / "api" / ".venv"
     nm.mkdir(parents=True)
     venv.mkdir(parents=True)
     (nm / "big.bin").write_bytes(b"a" * 4096)
-
-    subset_result = runner.invoke(
-        app,
-        ["clean", str(tmp_path), "-i"],
-        input="1\ndone\ny\n",
-    )
-    assert subset_result.exit_code == 0
-    assert "Confirmed 1 folder(s)" in subset_result.stdout
+    (venv / "pyvenv.cfg").write_bytes(b"v" * 100)
 
     cancel_result = runner.invoke(
         app,
@@ -178,6 +188,41 @@ def test_cli_clean_interactive_subset_and_cancel(tmp_path: Path) -> None:
     )
     assert cancel_result.exit_code == 0
     assert "No folders selected." in cancel_result.stdout
+    assert nm.exists()
+    assert venv.exists()
+
+    subset_result = runner.invoke(
+        app,
+        ["clean", str(tmp_path), "-i"],
+        input="1\ndone\ny\n",
+    )
+    assert subset_result.exit_code == 0
+    assert "Deleted: 1 folder(s)" in subset_result.stdout
+    assert "Freed space: 4 KB" in subset_result.stdout
+    assert not nm.exists()
+    assert venv.exists()
+
+
+def test_cli_clean_reports_permission_errors_with_nonzero_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `devsweep clean` reports deletion errors clearly and exits with code 1."""
+    nm = tmp_path / "app" / "node_modules"
+    nm.mkdir(parents=True)
+    (nm / "locked.js").write_bytes(b"x" * 1024)
+
+    def fail_rmtree(path: Path | str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
+
+    result = runner.invoke(app, ["clean", str(tmp_path), "--yes"])
+    assert result.exit_code == 1
+    assert "Deleted: 0 folder(s)" in result.stdout
+    assert "Errors: 1" in result.stdout
+    assert "[Failed]" in result.stdout
+    assert "Access denied" in result.stdout
+    assert nm.exists()
 
 
 def test_cli_clean_empty_directory(tmp_path: Path) -> None:
