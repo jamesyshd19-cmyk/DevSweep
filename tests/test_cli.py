@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -211,7 +212,7 @@ def test_cli_clean_reports_permission_errors_with_nonzero_exit(
     nm.mkdir(parents=True)
     (nm / "locked.js").write_bytes(b"x" * 1024)
 
-    def fail_rmtree(path: Path | str, *args, **kwargs):  # type: ignore[no-untyped-def]
+    def fail_rmtree(path: Path | str, *args: Any, **kwargs: Any) -> None:
         raise PermissionError("Access denied")
 
     monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
@@ -223,6 +224,72 @@ def test_cli_clean_reports_permission_errors_with_nonzero_exit(
     assert "[Failed]" in result.stdout
     assert "Access denied" in result.stdout
     assert nm.exists()
+
+
+def test_cli_scan_multiple_paths_depth_and_exclude(tmp_path: Path) -> None:
+    """Verify `devsweep scan` supports multiple paths, --max-depth, and --exclude."""
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    nm_a = dir_a / "node_modules"
+    deep_a = dir_a / "nested" / "app" / "dist"
+    venv_b = dir_b / ".venv"
+    skip_b = dir_b / "skip_me" / "build"
+
+    for p in (nm_a, deep_a, venv_b, skip_b):
+        p.mkdir(parents=True)
+
+    result = runner.invoke(
+        app,
+        ["scan", str(dir_a), str(dir_b), "--max-depth", "2", "--exclude", "*skip*"],
+    )
+    assert result.exit_code == 0
+    assert "Folders found: 2" in result.stdout
+    assert "node_modules" in result.stdout
+    assert "venv" in result.stdout
+    assert "dist" not in result.stdout
+    assert "skip_me" not in result.stdout
+
+
+def test_cli_scan_smart_home_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `devsweep scan ~` performs smart home directory scanning."""
+    fake_home = tmp_path / "fake_home"
+    (fake_home / "Projects" / "web_sample" / "node_modules").mkdir(parents=True)
+    (fake_home / "AppData" / "ignored_cache" / "node_modules").mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    result = runner.invoke(app, ["scan", "~"])
+    assert result.exit_code == 0
+    assert "Smart home scan:" in result.stdout
+    assert "Folders found: 1" in result.stdout
+    assert "web_sample" in result.stdout
+    assert "ignored_cache" not in result.stdout
+
+
+def test_cli_clean_multiple_paths_with_exclude(tmp_path: Path) -> None:
+    """Verify `devsweep clean` cleans across multiple roots while respecting --exclude."""
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    nm_a = dir_a / "node_modules"
+    venv_b = dir_b / ".venv"
+    kept_b = dir_b / "kept" / "dist"
+
+    for p in (nm_a, venv_b, kept_b):
+        p.mkdir(parents=True)
+
+    result = runner.invoke(
+        app,
+        ["clean", str(dir_a), str(dir_b), "--exclude", "kept", "--yes"],
+    )
+    assert result.exit_code == 0
+    assert "Deleted: 2 folder(s)" in result.stdout
+    assert not nm_a.exists()
+    assert not venv_b.exists()
+    assert kept_b.exists()
 
 
 def test_cli_clean_empty_directory(tmp_path: Path) -> None:

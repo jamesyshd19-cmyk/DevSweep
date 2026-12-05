@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+from typing import Any
 
 import pytest
 
@@ -145,7 +146,7 @@ def test_delete_folders_handles_permission_and_os_errors(
 
     real_rmtree = shutil.rmtree
 
-    def fake_rmtree(path: Path | str, *args, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_rmtree(path: Path | str, *args: Any, **kwargs: Any) -> None:
         if Path(path) == nm_locked.resolve():
             raise PermissionError("File is locked by another process")
         return real_rmtree(path, *args, **kwargs)

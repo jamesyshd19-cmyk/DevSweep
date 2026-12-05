@@ -113,8 +113,8 @@ def test_show_scan_results_no_color_disables_ansi_sequences(tmp_path: Path) -> N
 
 
 def test_show_scan_results_default_signature_and_brackets_in_path(
-    tmp_path: Path, capsys
-) -> None:  # type: ignore[no-untyped-def]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify single-argument show_scan_results works and preserves literal brackets."""
     now = datetime.now(tz=timezone.utc)
     item = ScanResult(
