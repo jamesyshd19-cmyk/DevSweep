@@ -10,7 +10,7 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [
-    { name = "vuloc080611" },
+    { name = "Vũ Lộc", email = "vuloc668165@gmail.com" },
 ]
 keywords = [
     "cli",
