@@ -13,7 +13,14 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
-from devsweep.models import DeleteResult, FolderType, ScanResult
+from devsweep.models import (
+    DeleteResult,
+    DockerCleanResult,
+    DockerResource,
+    DockerResourceType,
+    FolderType,
+    ScanResult,
+)
 from devsweep.utils import format_size
 
 FOLDER_TYPE_STYLES: dict[FolderType, str] = {
@@ -31,10 +38,52 @@ FOLDER_TYPE_STYLES: dict[FolderType, str] = {
     FolderType.OTHER: "white",
 }
 
+DOCKER_TYPE_STYLES: dict[DockerResourceType, str] = {
+    DockerResourceType.IMAGE: "bold yellow",
+    DockerResourceType.CONTAINER: "bold cyan",
+    DockerResourceType.VOLUME: "bold magenta",
+    DockerResourceType.BUILD_CACHE: "bold blue",
+}
+
+_UTF_ICONS: dict[str, str] = {
+    "sweep": "🧹",
+    "scan": "🔍",
+    "docker": "🐳",
+    "ok": "✅",
+    "warn": "⚠️",
+    "error": "❌",
+    "dry_run": "🧪",
+    "sparkle": "✨",
+    "home": "🏠",
+}
+
+_ASCII_ICONS: dict[str, str] = {
+    "sweep": "*",
+    "scan": ">",
+    "docker": "[Docker]",
+    "ok": "[OK]",
+    "warn": "[!]",
+    "error": "[ERR]",
+    "dry_run": "[DRY RUN]",
+    "sparkle": "[OK]",
+    "home": "[HOME]",
+}
+
 
 def get_console(no_color: bool = False) -> Console:
     """Create a configured Rich Console respecting the no_color preference."""
     return Console(no_color=no_color, highlight=False)
+
+
+def _supports_unicode_icons(console: Console) -> bool:
+    encoding = (console.encoding or "").lower()
+    return encoding.startswith("utf") and not console.no_color
+
+
+def get_icon(name: str, console: Console) -> str:
+    """Return a consistent Unicode icon when supported, or a clean ASCII fallback."""
+    table = _UTF_ICONS if _supports_unicode_icons(console) else _ASCII_ICONS
+    return table.get(name, "")
 
 
 def get_folder_style(folder_type: FolderType | str) -> str:
@@ -71,8 +120,7 @@ def scanning_spinner(
     message: str = "Scanning directories...",
 ) -> Iterator[None]:
     """Display a transient Rich spinner while scanning is in progress."""
-    encoding = (console.encoding or "").lower()
-    spinner_name = "dots" if encoding.startswith("utf") and not console.no_color else "line"
+    spinner_name = "dots" if _supports_unicode_icons(console) else "line"
 
     with Progress(
         SpinnerColumn(spinner_name=spinner_name, style="cyan"),
@@ -82,6 +130,36 @@ def scanning_spinner(
     ) as progress:
         progress.add_task(description=message, total=None)
         yield
+
+
+@contextmanager
+def multi_path_scan_progress(
+    total_roots: int,
+    console: Console,
+) -> Iterator[Callable[[Path, int, int], None]]:
+    """Display an overall Rich progress bar when scanning multiple target roots."""
+    spinner_name = "dots" if _supports_unicode_icons(console) else "line"
+
+    with Progress(
+        SpinnerColumn(spinner_name=spinner_name, style="cyan"),
+        TextColumn("[bold cyan]{task.description}[/bold cyan]"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        transient=True,
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Scanning directories...", total=max(total_roots, 1))
+
+        def _on_root(root: Path, index: int, total: int) -> None:
+            safe_label = escape(root.name or str(root))
+            progress.update(
+                task_id,
+                completed=index - 1,
+                description=f"Scanning {safe_label} ({index}/{total})...",
+            )
+
+        yield _on_root
+        progress.update(task_id, completed=max(total_roots, 1))
 
 
 def build_scan_table(
@@ -121,17 +199,38 @@ def build_scan_table(
     return table
 
 
+def _format_targets_summary(
+    summary_text: Text,
+    base_path: Path | None = None,
+    base_paths: Sequence[Path] | None = None,
+) -> None:
+    targets: list[Path] = list(base_paths) if base_paths is not None else (
+        [base_path] if base_path is not None else []
+    )
+    if not targets:
+        return
+    if len(targets) == 1:
+        summary_text.append("Target: ", style="bold")
+        summary_text.append(f"{targets[0]}\n", style="dim")
+        return
+
+    preview = ", ".join(str(p) for p in targets[:3])
+    if len(targets) > 3:
+        preview = f"{preview} (+{len(targets) - 3} more)"
+    summary_text.append(f"Targets ({len(targets)}): ", style="bold")
+    summary_text.append(f"{preview}\n", style="dim")
+
+
 def build_summary_panel(
     results: Sequence[ScanResult],
     base_path: Path | None = None,
     title: str = "Scan Summary",
+    base_paths: Sequence[Path] | None = None,
 ) -> Panel:
     """Build a summary Rich Panel showing total reclaimable disk space."""
     total_size = sum(item.size_bytes for item in results)
     summary_text = Text()
-    if base_path is not None:
-        summary_text.append("Target: ", style="bold")
-        summary_text.append(f"{base_path}\n", style="dim")
+    _format_targets_summary(summary_text, base_path=base_path, base_paths=base_paths)
 
     summary_text.append("Folders found: ", style="bold")
     summary_text.append(f"{len(results)}", style="bold cyan")
@@ -151,7 +250,9 @@ def build_summary_panel(
 def show_dry_run_banner(console: Console | None = None) -> None:
     """Display a prominent warning banner for dry-run mode."""
     active_console = console or get_console()
-    banner_text = Text("DRY RUN - No files will be deleted", style="bold yellow")
+    prefix = get_icon("dry_run", active_console)
+    label = f"{prefix} DRY RUN - No files will be deleted" if _supports_unicode_icons(active_console) else "DRY RUN - No files will be deleted"
+    banner_text = Text(label, style="bold yellow")
     active_console.print(
         Panel(
             banner_text,
@@ -162,22 +263,49 @@ def show_dry_run_banner(console: Console | None = None) -> None:
     )
 
 
+def show_smart_home_notice(
+    roots: Sequence[Path],
+    used_common_dirs: bool,
+    console: Console | None = None,
+) -> None:
+    """Inform the user which project folders are scanned during `devsweep scan ~`."""
+    active_console = console or get_console()
+    prefix = get_icon("home", active_console)
+    if used_common_dirs:
+        names = ", ".join(p.name for p in roots)
+        notice = Text.assemble(
+            (f"{prefix} Smart home scan: ", "bold cyan"),
+            (f"scanning {len(roots)} project folder(s) ({names})", "dim"),
+        )
+    else:
+        notice = Text.assemble(
+            (f"{prefix} Smart home scan: ", "bold cyan"),
+            ("scanning home directory (skipping heavy OS folders)", "dim"),
+        )
+    active_console.print(notice)
+
+
 def show_scan_results(
     results: list[ScanResult],
     console: Console | None = None,
     base_path: Path | None = None,
     show_index: bool = False,
+    base_paths: Sequence[Path] | None = None,
 ) -> None:
     """Render scan results as a styled Rich table and summary panel."""
     active_console = console or get_console()
+    effective_base = (
+        base_path
+        if base_path is not None
+        else (base_paths[0] if base_paths is not None and len(base_paths) == 1 else None)
+    )
 
     if not results:
+        sparkle = get_icon("sparkle", active_console)
         empty_text = Text()
-        if base_path is not None:
-            empty_text.append("Target: ", style="bold")
-            empty_text.append(f"{base_path}\n", style="dim")
+        _format_targets_summary(empty_text, base_path=base_path, base_paths=base_paths)
         empty_text.append(
-            "No cleanable folders found (0 folders, 0 B reclaimable).",
+            f"{sparkle} Workspace is clean! No cleanable folders found (0 folders, 0 B reclaimable).",
             style="green",
         )
         active_console.print(
@@ -191,8 +319,8 @@ def show_scan_results(
         )
         return
 
-    table = build_scan_table(results, base_path=base_path, show_index=show_index)
-    panel = build_summary_panel(results, base_path=base_path)
+    table = build_scan_table(results, base_path=effective_base, show_index=show_index)
+    panel = build_summary_panel(results, base_path=effective_base, base_paths=base_paths)
     active_console.print(table)
     active_console.print(panel)
 
@@ -432,9 +560,285 @@ def show_delete_summary(
         active_console.print(skip_line)
 
 
-def show_error(message: str, console: Console | None = None) -> None:
-    """Print a styled error message safely without Rich markup parsing issues."""
+def get_docker_style(resource_type: DockerResourceType | str) -> str:
+    """Return the Rich style string associated with a Docker resource type."""
+    if isinstance(resource_type, DockerResourceType):
+        return DOCKER_TYPE_STYLES.get(resource_type, "white")
+    try:
+        return DOCKER_TYPE_STYLES.get(DockerResourceType(resource_type), "white")
+    except ValueError:
+        return "white"
+
+
+def build_docker_table(
+    resources: Sequence[DockerResource],
+    selected_indices: set[int] | None = None,
+) -> Table:
+    """Build a Rich Table displaying unused Docker resources."""
+    is_selectable = selected_indices is not None
+    table = Table(
+        title="Select Docker Resources to Clean" if is_selectable else "Unused Docker Resources",
+        box=box.ROUNDED,
+        header_style="bold white",
+        border_style="bright_black",
+        expand=False,
+    )
+    if is_selectable:
+        table.add_column("#", justify="right", style="dim", no_wrap=True)
+        table.add_column("Selected", justify="center", no_wrap=True)
+    table.add_column("Resource", style="white", overflow="fold")
+    table.add_column("Type", no_wrap=True)
+    table.add_column("Status", style="dim", overflow="fold")
+    table.add_column("Size", justify="right", style="bold green", no_wrap=True)
+
+    for idx, item in enumerate(resources, start=1):
+        row: list[Text | str] = []
+        if is_selectable and selected_indices is not None:
+            row.append(str(idx))
+            row.append(
+                Text("[x]", style="bold green")
+                if idx in selected_indices
+                else Text("[ ]", style="dim")
+            )
+        row.append(Text(item.name))
+        row.append(Text(item.resource_type.value, style=get_docker_style(item.resource_type)))
+        row.append(Text(item.status or "-"))
+        row.append(Text(format_size(item.size_bytes), style="bold green"))
+        table.add_row(*row)
+
+    return table
+
+
+def build_docker_summary_panel(
+    resources: Sequence[DockerResource],
+    title: str = "Docker Scan Summary",
+) -> Panel:
+    """Build a summary Rich Panel showing reclaimable Docker space."""
+    total_size = sum(item.size_bytes for item in resources)
+    summary_text = Text()
+    summary_text.append("Resources found: ", style="bold")
+    summary_text.append(f"{len(resources)}", style="bold cyan")
+    summary_text.append("   |   ", style="dim")
+    summary_text.append("Total reclaimable: ", style="bold")
+    summary_text.append(format_size(total_size), style="bold green")
+
+    return Panel(
+        summary_text,
+        title=title,
+        border_style="cyan",
+        box=box.ROUNDED,
+        expand=False,
+    )
+
+
+def show_docker_results(
+    resources: Sequence[DockerResource],
+    console: Console | None = None,
+) -> None:
+    """Render unused Docker resources in a Rich table and summary panel."""
     active_console = console or get_console()
-    text = Text("Error: ", style="bold red")
-    text.append(message)
-    active_console.print(text)
+    if not resources:
+        active_console.print(
+            Panel(
+                Text(
+                    "Docker looks clean! No unused Docker resources found (0 items, 0 B reclaimable).",
+                    style="green",
+                ),
+                title="Docker Scan Summary",
+                border_style="green",
+                box=box.ROUNDED,
+                expand=False,
+            )
+        )
+        return
+
+    active_console.print(build_docker_table(resources))
+    active_console.print(build_docker_summary_panel(resources))
+
+
+def select_docker_interactive(
+    resources: Sequence[DockerResource],
+    console: Console | None = None,
+) -> list[DockerResource]:
+    """Prompt the user to interactively select Docker resources to clean."""
+    active_console = console or get_console()
+    ordered = list(resources)
+    if not ordered:
+        return []
+
+    total = len(ordered)
+    selected_indices: set[int] = set()
+
+    while True:
+        active_console.print(build_docker_table(ordered, selected_indices=selected_indices))
+        selected_bytes = sum(ordered[idx - 1].size_bytes for idx in selected_indices)
+        active_console.print(
+            Text.assemble(
+                ("Selected: ", "bold"),
+                (f"{len(selected_indices)}/{total}", "bold cyan"),
+                ("   |   ", "dim"),
+                ("Size: ", "bold"),
+                (format_size(selected_bytes), "bold green"),
+            )
+        )
+        active_console.print(
+            Text(
+                "Commands: numbers/ranges (e.g. 1,3-5) to toggle | "
+                "'all' (Select All) | 'none' (Select None) | 'done' (or Enter) | 'q' (Cancel)",
+                style="dim",
+            )
+        )
+
+        try:
+            choice = Prompt.ask("Selection", console=active_console, default="done").strip()
+        except (EOFError, KeyboardInterrupt):
+            return []
+
+        lowered = choice.lower()
+        if lowered in {"", "done", "d", "ok"}:
+            break
+        if lowered in {"q", "quit", "cancel"}:
+            return []
+        if lowered in {"all", "a"}:
+            selected_indices = set(range(1, total + 1))
+            continue
+        if lowered in {"none", "n"}:
+            selected_indices.clear()
+            continue
+
+        try:
+            toggled = parse_index_tokens(choice, total)
+        except ValueError as exc:
+            show_error(str(exc), console=active_console)
+            continue
+
+        selected_indices.symmetric_difference_update(toggled)
+
+    return [ordered[idx - 1] for idx in sorted(selected_indices)]
+
+
+def confirm_docker_deletion(
+    selected: Sequence[DockerResource],
+    console: Console | None = None,
+) -> bool:
+    """Prompt user for explicit confirmation before cleaning Docker resources."""
+    active_console = console or get_console()
+    total_size = sum(item.size_bytes for item in selected)
+    prompt_text = Text.assemble(
+        ("Are you sure you want to remove ", "bold yellow"),
+        (f"{len(selected)}", "bold red"),
+        (" unused Docker resource(s) (", "bold yellow"),
+        (format_size(total_size), "bold red"),
+        (")?", "bold yellow"),
+    )
+    active_console.print(prompt_text)
+
+    try:
+        return Confirm.ask("Confirm Docker cleanup", console=active_console, default=False)
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+@contextmanager
+def docker_clean_progress(
+    total: int,
+    console: Console,
+) -> Iterator[Callable[[DockerResource, int, int], None]]:
+    """Display a Rich progress bar while removing Docker resources."""
+    encoding = (console.encoding or "").lower()
+    spinner_name = "dots" if encoding.startswith("utf") and not console.no_color else "line"
+
+    with Progress(
+        SpinnerColumn(spinner_name=spinner_name, style="yellow"),
+        TextColumn("[bold yellow]{task.description}[/bold yellow]"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        transient=True,
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Cleaning Docker resources...", total=max(total, 1))
+
+        def _on_progress(resource: DockerResource, index: int, total_items: int) -> None:
+            safe_name = escape(resource.name)
+            progress.update(
+                task_id,
+                completed=index - 1,
+                description=f"Removing {safe_name} ({index}/{total_items})...",
+            )
+
+        yield _on_progress
+        progress.update(task_id, completed=max(total, 1))
+
+
+def show_docker_clean_summary(
+    result: DockerCleanResult,
+    console: Console | None = None,
+) -> None:
+    """Display a summary report after Docker cleanup completes."""
+    active_console = console or get_console()
+    summary_text = Text()
+    summary_text.append("Cleaned: ", style="bold")
+    summary_text.append(f"{result.cleaned_count} resource(s)\n", style="bold cyan")
+    summary_text.append("Reclaimed space: ", style="bold")
+    summary_text.append(f"{format_size(result.reclaimed_bytes)}\n", style="bold green")
+    summary_text.append("Errors: ", style="bold")
+    summary_text.append(
+        str(result.failed_count),
+        style="bold red" if result.failed_count > 0 else "bold green",
+    )
+    if result.skipped_count > 0:
+        summary_text.append("   |   ", style="dim")
+        summary_text.append("Skipped: ", style="bold")
+        summary_text.append(str(result.skipped_count), style="bold yellow")
+
+    if result.failed_count > 0:
+        border_style = "red"
+    elif result.skipped_count > 0:
+        border_style = "yellow"
+    else:
+        border_style = "green"
+
+    active_console.print(
+        Panel(
+            summary_text,
+            title="Docker Cleanup Summary",
+            border_style=border_style,
+            box=box.ROUNDED,
+            expand=False,
+        )
+    )
+
+    for name, reason in result.failed:
+        err_line = Text("  [Failed] ", style="bold red")
+        err_line.append(f"{name}: {reason}")
+        active_console.print(err_line)
+
+    for name, reason in result.skipped:
+        skip_line = Text("  [Skipped] ", style="bold yellow")
+        skip_line.append(f"{name}: {reason}")
+        active_console.print(skip_line)
+
+
+def show_error(
+    message: str,
+    console: Console | None = None,
+    hint: str | None = None,
+) -> None:
+    """Render a styled Rich error panel with an optional troubleshooting hint."""
+    active_console = console or get_console()
+    err_icon = get_icon("error", active_console)
+    body = Text("Error: ", style="bold red")
+    body.append(message)
+    if hint:
+        body.append("\nHint: ", style="bold yellow")
+        body.append(hint, style="dim")
+
+    active_console.print(
+        Panel(
+            body,
+            title=f"{err_icon} Error",
+            border_style="red",
+            box=box.ROUNDED,
+            expand=False,
+        )
+    )
