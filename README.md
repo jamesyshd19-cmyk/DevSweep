@@ -1,5 +1,6 @@
 # 🧹 DevSweep
 
+[![CI](https://github.com/vuloc080611/DevSweep/actions/workflows/ci.yml/badge.svg)](https://github.com/vuloc080611/DevSweep/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -11,59 +12,9 @@
 
 ## Demo
 
-```text
-$ devsweep clean ~/workspace --dry-run
-┌───────────────────────────────────────┐
-│ 🧪 DRY RUN - No files will be deleted │
-└───────────────────────────────────────┘
-
-                 Cleanable Developer Folders
-┌──────────────────────────────┬──────────────┬──────────┐
-│ Path                         │ Type         │     Size │
-├──────────────────────────────┼──────────────┼──────────┤
-│ web-dashboard\node_modules   │ node_modules │ 612.4 MB │
-│ rust-service\target          │ target       │ 480.2 MB │
-│ ml-api\.venv                 │ venv         │ 310.8 MB │
-│ docs-site\.next              │ .next        │  45.1 MB │
-│ backend\__pycache__          │ __pycache__  │   4.2 MB │
-└──────────────────────────────┴──────────────┴──────────┘
-┌──────────────────── Scan Summary ─────────────────────┐
-│ Target: D:\workspace                                  │
-│ Folders found: 5   |   Total reclaimable: 1.4 GB      │
-└───────────────────────────────────────────────────────┘
-```
-
-### How to Record a Demo GIF
-
-You can generate a crisp terminal GIF using [Charmbracelet VHS](https://github.com/charmbracelet/vhs) or [`asciinema`](https://asciinema.org/) + [`agg`](https://github.com/asciinema/agg):
-
-```tape
-# demo.tape — run with: vhs demo.tape
-Output demo.gif
-Set FontSize 14
-Set Width 960
-Set Height 540
-Set Theme "Catppuccin Mocha"
-
-Type "devsweep scan ./projects"
-Enter
-Sleep 2s
-
-Type "devsweep clean ./projects --dry-run"
-Enter
-Sleep 2s
-
-Type "devsweep docker scan"
-Enter
-Sleep 2s
-```
-
-Or with `asciinema` + `agg`:
-
-```bash
-asciinema rec demo.cast
-agg demo.cast demo.gif
-```
+<p align="center">
+  <img src="assets/demo.gif" alt="DevSweep CLI Demo" width="760" />
+</p>
 
 ---
 
