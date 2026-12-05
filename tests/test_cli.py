@@ -1,5 +1,6 @@
 """Smoke and command tests for the DevSweep CLI."""
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -11,28 +12,35 @@ from devsweep import __version__
 from devsweep.cli import app
 
 runner = CliRunner()
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    return ANSI_RE.sub("", text)
 
 
 def test_cli_help() -> None:
     """Verify that `devsweep --help` displays help text and available commands."""
     result = runner.invoke(app, ["--help"])
+    output = _plain(result.stdout)
     assert result.exit_code == 0
-    assert "DevSweep" in result.stdout or "devsweep" in result.stdout
-    assert "version" in result.stdout
-    assert "scan" in result.stdout
-    assert "clean" in result.stdout
-    assert "--no-color" in result.stdout
-    assert "Examples:" in result.stdout
+    assert "DevSweep" in output or "devsweep" in output
+    assert "version" in output
+    assert "scan" in output
+    assert "clean" in output
+    assert "--no-color" in output
+    assert "Examples:" in output
 
 
 def test_cli_clean_help() -> None:
     """Verify `devsweep clean --help` documents dry-run, interactive, and yes flags."""
     result = runner.invoke(app, ["clean", "--help"])
+    output = _plain(result.stdout)
     assert result.exit_code == 0
-    assert "--dry-run" in result.stdout
-    assert "--interactive" in result.stdout
-    assert "--yes" in result.stdout
-    assert "Examples:" in result.stdout
+    assert "--dry-run" in output
+    assert "--interactive" in output
+    assert "--yes" in output
+    assert "Examples:" in output
 
 
 def test_cli_version() -> None:

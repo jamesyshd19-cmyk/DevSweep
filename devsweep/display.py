@@ -72,7 +72,14 @@ _ASCII_ICONS: dict[str, str] = {
 
 def get_console(no_color: bool = False) -> Console:
     """Create a configured Rich Console respecting the no_color preference."""
-    return Console(no_color=no_color, highlight=False)
+    if no_color:
+        return Console(
+            no_color=True,
+            color_system=None,
+            force_terminal=False,
+            highlight=False,
+        )
+    return Console(no_color=False, highlight=False)
 
 
 def _supports_unicode_icons(console: Console) -> bool:

@@ -95,7 +95,11 @@ def test_show_scan_results_no_color_disables_ansi_sequences(tmp_path: Path) -> N
 
     colored_buf = StringIO()
     colored_console = Console(
-        file=colored_buf, force_terminal=True, color_system="truecolor", width=100
+        file=colored_buf,
+        force_terminal=True,
+        color_system="truecolor",
+        no_color=False,
+        width=100,
     )
     show_scan_results([item], console=colored_console, base_path=tmp_path)
     assert ANSI_COLOR_RE.search(colored_buf.getvalue()) is not None
@@ -103,8 +107,9 @@ def test_show_scan_results_no_color_disables_ansi_sequences(tmp_path: Path) -> N
     plain_buf = StringIO()
     plain_console = Console(
         file=plain_buf,
-        force_terminal=True,
         no_color=True,
+        color_system=None,
+        force_terminal=False,
         width=100,
         highlight=False,
     )
