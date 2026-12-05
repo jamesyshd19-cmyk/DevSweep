@@ -37,6 +37,16 @@ def is_entry_link(entry: os.DirEntry[str]) -> bool:
         return True
 
 
+def resolve_user_path(path: Path) -> Path:
+    """Expand leading `~` using Path.home() and resolve to an absolute path."""
+    raw = str(path)
+    if raw == "~":
+        return Path.home().resolve()
+    if raw.startswith(("~/", "~\\")):
+        return (Path.home() / raw[2:]).resolve()
+    return path.expanduser().resolve()
+
+
 def is_path_junction(path: Path) -> bool:
     """Return True if path is a Windows NTFS junction (safe fallback on <3.12)."""
     isjunction = getattr(os.path, "isjunction", None)

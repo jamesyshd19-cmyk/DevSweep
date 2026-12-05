@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -11,8 +12,10 @@ from devsweep.scanner import (
     calculate_dir_size,
     calculate_total_size,
     classify_folder,
+    get_smart_home_roots,
     is_cleanable_folder,
     scan_directory,
+    scan_paths,
     summarize_scan,
 )
 from devsweep.utils import format_size
@@ -58,7 +61,7 @@ def test_calculate_dir_size_handles_permission_error(
 
     real_scandir = os.scandir
 
-    def fake_scandir(path: Path | str = "."):  # type: ignore[no-untyped-def]
+    def fake_scandir(path: Path | str = ".") -> Any:
         if Path(path) == locked:
             raise PermissionError("Access denied")
         return real_scandir(path)
@@ -196,7 +199,7 @@ def test_scan_directory_skips_unreadable_subdirectory(
 
     real_scandir = os.scandir
 
-    def fake_scandir(path: Path | str = "."):  # type: ignore[no-untyped-def]
+    def fake_scandir(path: Path | str = ".") -> Any:
         if Path(path) == locked_nm:
             raise PermissionError("Access denied")
         return real_scandir(path)
@@ -234,3 +237,109 @@ def test_calculate_total_size_and_summary(tmp_path: Path) -> None:
     assert summary.total_size == 350
     assert summary.count == 2
     assert summary.items == items
+
+
+def test_scan_directory_ignores_vcs_and_ide_folders_by_default(tmp_path: Path) -> None:
+    """Verify .git, .idea, and .vscode subtrees are skipped by default."""
+    (tmp_path / ".git" / "node_modules").mkdir(parents=True)
+    (tmp_path / ".idea" / "dist").mkdir(parents=True)
+    (tmp_path / ".vscode" / "build").mkdir(parents=True)
+    app_nm = tmp_path / "app" / "node_modules"
+    app_nm.mkdir(parents=True)
+
+    default_results = scan_directory(tmp_path)
+    assert [item.path for item in default_results] == [app_nm]
+
+    unfiltered = scan_directory(tmp_path, use_default_ignores=False)
+    assert len(unfiltered) == 4
+
+
+def test_scan_directory_max_depth(tmp_path: Path) -> None:
+    """Verify max_depth limits directory recursion cleanly."""
+    d1 = tmp_path / "dist"
+    d2 = tmp_path / "app" / "node_modules"
+    d3 = tmp_path / "org" / "app" / "target"
+    d1.mkdir()
+    d2.mkdir(parents=True)
+    d3.mkdir(parents=True)
+
+    assert scan_directory(tmp_path, max_depth=0) == []
+    assert [r.path for r in scan_directory(tmp_path, max_depth=1)] == [d1]
+    assert {r.path for r in scan_directory(tmp_path, max_depth=2)} == {d1, d2}
+    assert {r.path for r in scan_directory(tmp_path, max_depth=None)} == {d1, d2, d3}
+
+    with pytest.raises(ValueError, match="non-negative"):
+        scan_directory(tmp_path, max_depth=-1)
+
+
+def test_scan_directory_exclude_patterns(tmp_path: Path) -> None:
+    """Verify --exclude style patterns prune by folder name and relative path."""
+    keep_nm = tmp_path / "app" / "node_modules"
+    keep_build = tmp_path / "services" / "modern" / "build"
+    skip_backup = tmp_path / "backup_app" / "node_modules"
+    skip_vendor = tmp_path / "vendor" / "dist"
+    skip_legacy = tmp_path / "services" / "legacy" / "build"
+    skip_dist = tmp_path / "web" / "dist"
+
+    for p in (keep_nm, keep_build, skip_backup, skip_vendor, skip_legacy, skip_dist):
+        p.mkdir(parents=True)
+
+    results = scan_directory(
+        tmp_path,
+        exclude_patterns=["*backup*", "vendor", "services/legacy", "dist"],
+    )
+    assert {r.path for r in results} == {keep_nm, keep_build}
+
+
+def test_scan_paths_multiple_roots_and_deduplication(tmp_path: Path) -> None:
+    """Verify scan_paths combines multiple roots and deduplicates overlapping hits."""
+    root_a = tmp_path / "work_a"
+    root_b = tmp_path / "work_b"
+    nm_a = root_a / "web" / "node_modules"
+    dist_sub = root_a / "web" / "dist"
+    venv_b = root_b / "api" / ".venv"
+    nm_a.mkdir(parents=True)
+    dist_sub.mkdir(parents=True)
+    venv_b.mkdir(parents=True)
+
+    results = scan_paths([root_a, root_b, root_a / "web"])
+    assert {r.path for r in results} == {nm_a, dist_sub, venv_b}
+
+
+def test_smart_home_scan_prefers_project_dirs_and_skips_os_dirs(tmp_path: Path) -> None:
+    """Verify smart home discovery targets common project folders and skips AppData."""
+    fake_home = tmp_path / "home"
+    proj_nm = fake_home / "Projects" / "web" / "node_modules"
+    ws_venv = fake_home / "workspace" / "api" / ".venv"
+    appdata_nm = fake_home / "AppData" / "Local" / "node_modules"
+    proj_nm.mkdir(parents=True)
+    ws_venv.mkdir(parents=True)
+    appdata_nm.mkdir(parents=True)
+
+    roots, used_common = get_smart_home_roots(fake_home)
+    assert used_common is True
+    assert {r.name for r in roots} == {"Projects", "workspace"}
+
+    results = scan_paths([fake_home], smart_home=True, home_dir=fake_home)
+    assert {r.path for r in results} == {proj_nm, ws_venv}
+
+    excluded_ws = scan_paths(
+        [fake_home], exclude_patterns=["workspace"], smart_home=True, home_dir=fake_home
+    )
+    assert [r.path for r in excluded_ws] == [proj_nm]
+
+
+def test_smart_home_fallback_skips_heavy_os_directories(tmp_path: Path) -> None:
+    """Verify home fallback still excludes AppData/Library when no common dirs exist."""
+    fake_home = tmp_path / "bare_home"
+    custom_dist = fake_home / "custom" / "dist"
+    appdata_nm = fake_home / "AppData" / "cache" / "node_modules"
+    custom_dist.mkdir(parents=True)
+    appdata_nm.mkdir(parents=True)
+
+    roots, used_common = get_smart_home_roots(fake_home)
+    assert used_common is False
+    assert roots == [fake_home.resolve()]
+
+    results = scan_paths([fake_home], smart_home=True, home_dir=fake_home)
+    assert [r.path for r in results] == [custom_dist]

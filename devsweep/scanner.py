@@ -1,12 +1,50 @@
 """Directory scanning and cleanable folder classification logic."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 
+from devsweep.ignore import (
+    DEFAULT_IGNORE_PATTERNS,
+    IgnoreMatcher,
+    build_ignore_matcher,
+)
 from devsweep.models import FolderType, ScanResult, ScanSummary
-from devsweep.utils import is_entry_link, is_path_junction
+from devsweep.utils import is_entry_link, is_path_junction, resolve_user_path
+
+DEFAULT_IGNORED_DIRS: frozenset[str] = frozenset(DEFAULT_IGNORE_PATTERNS)
+
+# Lowercase directory names commonly holding developer workspaces inside $HOME.
+COMMON_PROJECT_DIR_NAMES: frozenset[str] = frozenset({
+    "projects",
+    "workspace",
+    "workspaces",
+    "work",
+    "dev",
+    "development",
+    "src",
+    "code",
+    "repos",
+    "repositories",
+    "github",
+    "gitlab",
+    "desktop",
+    "documents",
+})
+
+# Heavy OS/system folders inside $HOME skipped when falling back to scanning $HOME directly.
+HOME_FALLBACK_EXCLUDES: tuple[str, ...] = (
+    "AppData",
+    "Application Data",
+    "Library",
+    ".Trash",
+    ".cache",
+    ".local",
+    "OneDrive",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+)
 
 _CLEANABLE_FOLDER_MAP: dict[str, FolderType] = {
     "node_modules": FolderType.NODE_MODULES,
@@ -63,98 +101,297 @@ def classify_folder(path: Path) -> FolderType | None:
     return None
 
 
+def _classify_dir_entry(entry: os.DirEntry[str]) -> FolderType | None:
+    """Fast-path classification using DirEntry.name to avoid redundant syscalls."""
+    name = entry.name
+    folder_type = _CLEANABLE_FOLDER_MAP.get(name)
+    if folder_type is not None:
+        return folder_type
+
+    if name == ".env" and _has_virtualenv_marker(Path(entry.path)):
+        return FolderType.VENV
+
+    return None
+
+
 def is_cleanable_folder(path: Path) -> bool:
     """Return True if path is a recognized cleanable developer directory."""
     return classify_folder(path) is not None
 
 
-def _calculate_dir_size_checked(path: Path) -> int | None:
-    """Calculate directory byte size, returning None if path itself is unreadable."""
+def _calculate_dir_size_str(path_str: str) -> int | None:
+    """Calculate directory byte size using raw str paths to minimize Path allocations."""
     total_size = 0
     try:
-        with os.scandir(path) as entries:
-            entry_list = list(entries)
+        with os.scandir(path_str) as entries:
+            for entry in entries:
+                if is_entry_link(entry):
+                    continue
+                try:
+                    # On Windows, DirEntry.stat() reuses cached FindNextFile metadata.
+                    if entry.is_file(follow_symlinks=False):
+                        total_size += entry.stat(follow_symlinks=False).st_size
+                    elif entry.is_dir(follow_symlinks=False):
+                        sub_size = _calculate_dir_size_str(entry.path)
+                        if sub_size is not None:
+                            total_size += sub_size
+                except (PermissionError, OSError):
+                    continue
     except (PermissionError, OSError):
         return None
-
-    for entry in entry_list:
-        if is_entry_link(entry):
-            continue
-        try:
-            if entry.is_file(follow_symlinks=False):
-                total_size += entry.stat(follow_symlinks=False).st_size
-            elif entry.is_dir(follow_symlinks=False):
-                total_size += calculate_dir_size(Path(entry.path))
-        except (PermissionError, OSError):
-            continue
     return total_size
 
 
 def calculate_dir_size(path: Path) -> int:
     """Recursively calculate total byte size of a directory, skipping unreadable entries."""
-    size = _calculate_dir_size_checked(path)
+    size = _calculate_dir_size_str(os.fspath(path))
     return 0 if size is None else size
 
 
 def _walk_subdirectories(
-    dir_path: Path,
+    dir_path_str: str,
+    rel_prefix: str,
+    depth: int,
+    max_depth: int | None,
+    matcher: IgnoreMatcher,
     results: list[ScanResult],
     skipped_errors: list[tuple[Path, str]] | None = None,
 ) -> None:
-    """Walk dir_path recursively, recording and pruning recognized cleanable folders."""
-    try:
-        with os.scandir(dir_path) as entries:
-            entry_list = list(entries)
-    except (PermissionError, OSError) as exc:
-        if skipped_errors is not None:
-            skipped_errors.append((dir_path, str(exc)))
+    """Walk directories in streaming scandir passes with depth and ignore pruning."""
+    # Stop descending once max_depth is reached (depth=0 means scan children at depth=1).
+    if max_depth is not None and depth >= max_depth:
         return
 
-    for entry in entry_list:
-        if is_entry_link(entry):
-            continue
-        try:
-            if not entry.is_dir(follow_symlinks=False):
-                continue
-
-            entry_path = Path(entry.path)
-            folder_type = classify_folder(entry_path)
-            if folder_type is not None:
-                mtime = entry.stat(follow_symlinks=False).st_mtime
-                dir_size = _calculate_dir_size_checked(entry_path)
-                if dir_size is None:
-                    if skipped_errors is not None:
-                        skipped_errors.append((entry_path, "Permission denied"))
+    try:
+        with os.scandir(dir_path_str) as entries:
+            for entry in entries:
+                if is_entry_link(entry):
                     continue
-                results.append(
-                    ScanResult(
-                        path=entry_path,
-                        size_bytes=dir_size,
-                        folder_type=folder_type,
-                        modified_time=datetime.fromtimestamp(mtime, tz=timezone.utc),
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+
+                    name = entry.name
+                    rel_posix = f"{rel_prefix}/{name}" if rel_prefix else name
+
+                    # Prune ignored directories (CLI exclude > .devsweepignore > defaults).
+                    if matcher.is_ignored(rel_posix, is_dir=True):
+                        continue
+
+                    folder_type = _classify_dir_entry(entry)
+                    if folder_type is not None:
+                        mtime = entry.stat(follow_symlinks=False).st_mtime
+                        dir_size = _calculate_dir_size_str(entry.path)
+                        if dir_size is None:
+                            if skipped_errors is not None:
+                                skipped_errors.append((Path(entry.path), "Permission denied"))
+                            continue
+                        results.append(
+                            ScanResult(
+                                path=Path(entry.path),
+                                size_bytes=dir_size,
+                                folder_type=folder_type,
+                                modified_time=datetime.fromtimestamp(mtime, tz=timezone.utc),
+                            )
+                        )
+                        # Prune traversal inside cleanable folders to prevent double counting.
+                        continue
+
+                    _walk_subdirectories(
+                        entry.path,
+                        rel_posix,
+                        depth + 1,
+                        max_depth,
+                        matcher,
+                        results,
+                        skipped_errors,
                     )
-                )
-                # Prune traversal: do not recurse inside a cleanable folder
-                # to avoid double-counting nested dependencies or caches.
-                continue
-
-            _walk_subdirectories(entry_path, results, skipped_errors)
-        except (PermissionError, OSError) as exc:
-            if skipped_errors is not None:
-                skipped_errors.append((Path(entry.path), str(exc)))
-            continue
+                except (PermissionError, OSError) as exc:
+                    if skipped_errors is not None:
+                        skipped_errors.append((Path(entry.path), str(exc)))
+                    continue
+    except (PermissionError, OSError) as exc:
+        if skipped_errors is not None:
+            skipped_errors.append((Path(dir_path_str), str(exc)))
 
 
-def scan_directory(path: Path) -> list[ScanResult]:
-    """Scan path recursively and return ScanResult entries for cleanable folders."""
+def get_smart_home_roots(home_dir: Path | None = None) -> tuple[list[Path], bool]:
+    """Return common project directories under $HOME if present, else fallback to [home]."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    project_roots: list[Path] = []
+    seen: set[str] = set()
+
+    try:
+        with os.scandir(home) as entries:
+            for entry in entries:
+                if is_entry_link(entry):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name.lower() in COMMON_PROJECT_DIR_NAMES:
+                        resolved = Path(entry.path).resolve()
+                        norm_key = os.path.normcase(str(resolved))
+                        if norm_key not in seen:
+                            seen.add(norm_key)
+                            project_roots.append(resolved)
+                except (PermissionError, OSError):
+                    continue
+    except (PermissionError, OSError):
+        return [home], False
+
+    if project_roots:
+        project_roots.sort(key=lambda p: p.name.lower())
+        return project_roots, True
+    return [home], False
+
+
+def expand_scan_roots(
+    paths: Sequence[Path],
+    smart_home: bool = True,
+    home_dir: Path | None = None,
+) -> tuple[list[Path], bool]:
+    """Expand and deduplicate scan root paths, applying smart home discovery when enabled."""
+    home_resolved = (home_dir or Path.home()).expanduser().resolve()
+    home_norm = os.path.normcase(str(home_resolved))
+
+    expanded: list[Path] = []
+    seen: set[str] = set()
+    used_smart_home = False
+
+    for raw_path in paths:
+        target = resolve_user_path(raw_path)
+        if not target.exists():
+            raise FileNotFoundError(f"Directory does not exist: {raw_path}")
+        if not target.is_dir():
+            raise NotADirectoryError(f"Path is not a directory: {raw_path}")
+
+        if smart_home and os.path.normcase(str(target)) == home_norm:
+            home_roots, used_common = get_smart_home_roots(home_resolved)
+            used_smart_home = used_common or used_smart_home
+            candidates = home_roots
+        else:
+            candidates = [target]
+
+        for candidate in candidates:
+            norm_key = os.path.normcase(str(candidate))
+            if norm_key not in seen:
+                seen.add(norm_key)
+                expanded.append(candidate)
+
+    return expanded, used_smart_home
+
+
+def scan_directory(
+    path: Path,
+    *,
+    max_depth: int | None = None,
+    exclude_patterns: Sequence[str] = (),
+    use_default_ignores: bool = True,
+    ignore_file: Path | None = None,
+    ignore_matcher: IgnoreMatcher | None = None,
+    extra_default_ignores: Sequence[str] = (),
+) -> list[ScanResult]:
+    """Scan a single directory recursively for cleanable developer folders."""
+    if max_depth is not None and max_depth < 0:
+        raise ValueError(f"max_depth must be non-negative, got {max_depth}")
+
     target = path.expanduser()
     if not target.exists():
         raise FileNotFoundError(f"Directory does not exist: {path}")
     if not target.is_dir():
         raise NotADirectoryError(f"Path is not a directory: {path}")
 
+    matcher = ignore_matcher or build_ignore_matcher(
+        target,
+        cli_excludes=exclude_patterns,
+        ignore_file=ignore_file,
+        use_default_ignores=use_default_ignores,
+        extra_default_patterns=extra_default_ignores,
+    )
+
     results: list[ScanResult] = []
-    _walk_subdirectories(target, results)
+    _walk_subdirectories(
+        os.fspath(target),
+        "",
+        0,
+        max_depth,
+        matcher,
+        results,
+    )
+    results.sort(key=lambda item: item.path)
+    return results
+
+
+def scan_paths(
+    paths: Sequence[Path],
+    *,
+    max_depth: int | None = None,
+    exclude_patterns: Sequence[str] = (),
+    use_default_ignores: bool = True,
+    ignore_file: Path | None = None,
+    smart_home: bool = True,
+    home_dir: Path | None = None,
+    on_root_progress: Callable[[Path, int, int], None] | None = None,
+) -> list[ScanResult]:
+    """Scan multiple root paths and deduplicate discovered cleanable folders."""
+    if max_depth is not None and max_depth < 0:
+        raise ValueError(f"max_depth must be non-negative, got {max_depth}")
+
+    if not paths:
+        return []
+
+    home_resolved = (home_dir or Path.home()).expanduser().resolve()
+    home_norm = os.path.normcase(str(home_resolved))
+    roots, used_common_home = expand_scan_roots(
+        paths,
+        smart_home=smart_home,
+        home_dir=home_resolved,
+    )
+
+    home_matcher: IgnoreMatcher | None = None
+    if used_common_home:
+        home_matcher = build_ignore_matcher(
+            home_resolved,
+            cli_excludes=exclude_patterns,
+            ignore_file=ignore_file,
+            use_default_ignores=use_default_ignores,
+        )
+
+    extra_defaults: tuple[str, ...] = ()
+    # When $HOME has no common workspace folders, skip heavy OS directories by default.
+    if smart_home and not used_common_home:
+        for root in roots:
+            if os.path.normcase(str(root)) == home_norm:
+                extra_defaults = HOME_FALLBACK_EXCLUDES
+                break
+
+    active_roots: list[Path] = []
+    for root in roots:
+        if home_matcher is not None and home_matcher.is_ignored(root.name, is_dir=True):
+            continue
+        active_roots.append(root)
+
+    results: list[ScanResult] = []
+    seen_items: set[str] = set()
+    total_roots = len(active_roots)
+    for idx, root in enumerate(active_roots, start=1):
+        if on_root_progress is not None:
+            on_root_progress(root, idx, total_roots)
+
+        for item in scan_directory(
+            root,
+            max_depth=max_depth,
+            exclude_patterns=exclude_patterns,
+            use_default_ignores=use_default_ignores,
+            ignore_file=ignore_file,
+            extra_default_ignores=extra_defaults,
+        ):
+            norm_key = os.path.normcase(str(item.path.resolve()))
+            if norm_key not in seen_items:
+                seen_items.add(norm_key)
+                results.append(item)
+
     results.sort(key=lambda item: item.path)
     return results
 
